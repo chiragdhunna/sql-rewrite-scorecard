@@ -20,6 +20,27 @@ def _scan(schema: str, query: str):
 
 
 class TestRule09CoalesceAddition(unittest.TestCase):
+    def test_alias_and_reversed_addition(self) -> None:
+        for call in ("IFNULL", '"ifnull"', "COALESCE", '"coalesce"'):
+            for expr in (f"{call}(a.x, 0) + b.y", f"b.y + {call}(a.x, 0)"):
+                for constraint, join, allowed in (
+                    ("", "JOIN", False),
+                    ("NOT NULL", "JOIN", True),
+                    ("NOT NULL", "LEFT JOIN", False),
+                ):
+                    with self.subTest(expr=expr, constraint=constraint, join=join):
+                        schema = f"CREATE TABLE a(x INT NOT NULL); CREATE TABLE b(y INT {constraint});"
+                        findings = _scan(schema, f"SELECT 1, {expr} FROM a {join} b ON a.x = b.y;")
+                        self.assertEqual(len(findings), 1)
+                        self.assertEqual(findings[0].allowed, allowed)
+
+    def test_reversed_nullable_argument_and_non_matches(self) -> None:
+        schema = "CREATE TABLE t (x INT, y INT NOT NULL);"
+        report = _scan(schema, "SELECT y + IFNULL(x, 0) FROM t;")
+        self.assertEqual(report[0].lean_theorem, "rule09_unsound_nullable")
+        for expr in ("y + IFNULL(x, 1)", "y - COALESCE(x, 0)", "y + COALESCE(x, 0, 1)"):
+            self.assertFalse(_scan(schema, f"SELECT {expr} FROM t;"))
+
     def test_both_not_null_allowed(self) -> None:
         schema = "CREATE TABLE t (x INT NOT NULL, y INT NOT NULL);"
         report = _scan(schema, "SELECT COALESCE(x, 0) + y FROM t;")

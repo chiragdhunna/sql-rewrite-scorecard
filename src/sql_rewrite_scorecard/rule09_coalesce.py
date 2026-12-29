@@ -78,6 +78,25 @@ def _extract_rhs_operand(tokens: list[Token], start: int) -> tuple[list[Token], 
     return tokens[start:idx], idx
 
 
+def _extract_lhs_operand(tokens: list[Token], end: int) -> list[Token]:
+    """Find the operand before '+' without crossing a select item or clause."""
+    depth = 0
+    for idx in range(end - 1, -1, -1):
+        kind, val = tokens[idx]
+        if kind == "PUNCT" and val == ")":
+            depth += 1
+        elif kind == "PUNCT" and val == "(":
+            if depth == 0:
+                return tokens[idx + 1 : end]
+            depth -= 1
+        elif depth == 0:
+            if kind in ("PUNCT", "OTHER", "OP") and val in _RHS_STOP_PUNCTS:
+                return tokens[idx + 1 : end]
+            if kind == "WORD" and val.upper() in _RHS_STOP_WORDS | {"SELECT", "DISTINCT", "ALL", "BY"}:
+                return tokens[idx + 1 : end]
+    return tokens[:end]
+
+
 def _check_operand(
     conn: sqlite3.Connection,
     expr_tokens: list[Token],
@@ -157,23 +176,29 @@ def check_rule09_coalesce_add(
             if is_subquery_tokens(branch_tokens[pos + 1 : close_pos]):
                 pos = close_pos + 1
                 continue
-        if not is_function_call(branch_tokens, pos, "COALESCE"):
+        if not (is_function_call(branch_tokens, pos, "COALESCE") or is_function_call(branch_tokens, pos, "IFNULL")):
             pos += 1
             continue
         idx, end = pos, total
         close_idx = find_matching_paren(branch_tokens, idx + 1)
         args = split_top_level_commas(branch_tokens[idx + 2 : close_idx])
         plus_idx = close_idx + 1
-        if len(args) == 2 and plus_idx < end and branch_tokens[plus_idx][1] == "+":
+        on_left = plus_idx < end and branch_tokens[plus_idx][1] == "+"
+        on_right = idx > 0 and branch_tokens[idx - 1][1] == "+"
+        if len(args) == 2 and (on_left or on_right):
             fallback = unwrap_parens(args[1])
             if len(fallback) == 1 and fallback[0][1] == "0":
-                rhs_tokens, next_idx = _extract_rhs_operand(branch_tokens, plus_idx + 1)
-                if rhs_tokens:
+                if on_left:
+                    other_tokens, next_idx = _extract_rhs_operand(branch_tokens, plus_idx + 1)
+                else:
+                    other_tokens = _extract_lhs_operand(branch_tokens, idx - 1)
+                    next_idx = close_idx + 1
+                if other_tokens:
                     x_ok, x_label, x_theorem, x_reason = _check_operand(
                         conn, args[0], node, tables, columns, role="first"
                     )
                     y_ok, y_label, y_theorem, y_reason = _check_operand(
-                        conn, rhs_tokens, node, tables, columns, role="second"
+                        conn, other_tokens, node, tables, columns, role="second"
                     )
                     if not x_ok:
                         allowed, theorem, reason = False, x_theorem, x_reason
