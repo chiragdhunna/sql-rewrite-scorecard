@@ -4,6 +4,12 @@ All notable changes to `sql-rewrite-scorecard` are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- Rule 9 also checks `IFNULL(x, 0) + y`, `y + COALESCE(x, 0)` and `y + IFNULL(x, 0)`, including quoted function names (#155).
+
+### Fixed
+- Rule 9 no longer reports a call that belongs to the operator before it, as in `2 * COALESCE(x, 0) + y`.
+
 ## [1.9.0] - 2026-12-29
 
 ### Added
